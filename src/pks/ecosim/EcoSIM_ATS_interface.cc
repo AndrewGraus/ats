@@ -1735,6 +1735,10 @@ int EcoSIM::InitializeSingleProcess(int proc)
 
   *vo_->os() << "EcoSIM site and calendar:\n" << site_log_;
   CopyConfigToEcoSIM_(eco_config_);
+  // The porosity and rock density are secondary fields and still zero here unless they are updated; the
+  // start-up of EcoSIM makes the soil mass of the layers from them (and seeds SOC, litter and microbes with it).
+  S_->GetEvaluator(porosity_key_, Tags::DEFAULT).Update(*S_, name_);
+  S_->GetEvaluator(rock_density_key_, Tags::DEFAULT).Update(*S_, name_);
   CopyToEcoSIM_process(proc, eco_env_, eco_feedback_, Tags::DEFAULT);
 
   eco_sizes_.num_columns = num_columns;
