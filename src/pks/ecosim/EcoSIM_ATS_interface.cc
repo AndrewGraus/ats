@@ -1482,7 +1482,9 @@ void EcoSIM::CopyFromEcoSIM_process(const int column,
   //Transport removal
   int mole_fraction_num = 1;
   if (microbe_bool) {
-  Epetra_MultiVector& mole_fraction= *(S_->GetPtrW<CompositeVector>(mole_fraction_key_, Tags::DEFAULT, "subsurface transport")->ViewComponent("cell",false));
+  // Read-only: the number of components. A write access would have to name the owner of mole_fraction, which is
+  // the transport PK or, with chemistry, the reactive-transport MPC that owns it.
+  const Epetra_MultiVector& mole_fraction = *(S_->Get<CompositeVector>(mole_fraction_key_, Tags::DEFAULT).ViewComponent("cell", false));
   mole_fraction_num = mole_fraction.NumVectors();
   }
   
