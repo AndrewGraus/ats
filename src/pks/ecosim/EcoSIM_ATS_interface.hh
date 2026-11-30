@@ -489,6 +489,16 @@ class EcoSIM : public PK_Physical_Default {
   int num_components;
   int mole_fraction_num_;
 
+  // pH from the geochemistry engine's PK to EcoSIM (its microbial rates use it), and the proton source that
+  // EcoSIM's charged sources imply for the engine (alkalinity); see the constructor for the parameters.
+  Key ph_key_;
+  double default_ph_;                 // used where the field is absent or not yet set by the engine
+  bool has_ph_ = false;               // the state has the engine's pH field (set in Initialize)
+  int ph_default_cells_ = 0;          // cells that took default_ph_ in the last copy to EcoSIM
+  std::string proton_name_;           // "proton component": empty = no proton source
+  int proton_index_ = -1;             // component that receives the proton source, -1 = none
+  std::vector<std::pair<int, double>> component_charges_; // (component index, charge from the name), charged ones only
+
  private:
   //factory registration
   static RegisteredPKFactory<EcoSIM> reg_;

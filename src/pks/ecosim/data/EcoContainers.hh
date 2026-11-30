@@ -149,6 +149,7 @@ extern "C" {
     EcoMatrixDouble LAI;  /* num_pfts x num_columns */
     EcoMatrixDouble SAI;  /* num_pfts x num_columns */
     EcoTensorDouble mole_fraction;          /* ncells x num_columns x num_components; microbes only */
+    EcoMatrixDouble ph;                     /* pH of each cell, [-] (engine's, or the PK's default); microbes only */
     /* per column: num_columns */
     EcoVectorDouble column_area;
     EcoVectorDouble shortwave_radiation;

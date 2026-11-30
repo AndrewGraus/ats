@@ -276,6 +276,7 @@ void AllocateEcoEnvironment(EcoEnvironment* env, int ncells_per_col_, int num_co
   AllocateEcoMatrixDouble(nc, ncol, &(env->LAI));
   AllocateEcoMatrixDouble(nc, ncol, &(env->SAI));
   AllocateEcoTensorDouble(nc, ncol, num_components, &(env->mole_fraction));
+  AllocateEcoMatrixDouble(nc, ncol, &(env->ph));
   AllocateEcoVectorDouble(ncol, &(env->column_area));
   AllocateEcoVectorDouble(ncol, &(env->shortwave_radiation));
   AllocateEcoVectorDouble(ncol, &(env->longwave_radiation));
@@ -317,6 +318,7 @@ void FreeEcoEnvironment(EcoEnvironment* env) {
     FreeEcoMatrixDouble(&(env->rooting_depth_fraction));
     FreeEcoMatrixDouble(&(env->plant_functional_type));
     FreeEcoTensorDouble(&(env->mole_fraction));
+    FreeEcoMatrixDouble(&(env->ph));
     FreeEcoVectorDouble(&(env->column_area));
     FreeEcoVectorDouble(&(env->shortwave_radiation));
     FreeEcoVectorDouble(&(env->longwave_radiation));

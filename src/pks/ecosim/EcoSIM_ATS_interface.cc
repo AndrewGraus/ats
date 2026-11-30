@@ -46,6 +46,22 @@
 namespace Amanzi {
 namespace EcoSIM {
 
+namespace {
+// Charge of a species from its name, in the convention of the geochemistry databases: the run of '+' or '-'
+// that ends the name (NH4+ +1, Ca++ +2, Fe+++ +3, HPO4-- -2, Acetate- -1, Fe(OH)2+ +1); no such run, neutral
+// (NH3(aq), DOM1, O2(aq)).
+double
+ChargeFromName(const std::string& name)
+{
+  if (name.empty()) return 0.0;
+  const char sign = name.back();
+  if (sign != '+' && sign != '-') return 0.0;
+  std::size_t n = 0;
+  while (n < name.size() && name[name.size() - 1 - n] == sign) ++n;
+  return (sign == '+' ? 1.0 : -1.0) * static_cast<double>(n);
+}
+} // namespace
+
 EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
                const Teuchos::RCP<Teuchos::ParameterList>& global_list,
                const Teuchos::RCP<State>& S,
@@ -62,6 +78,8 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
     // transport
     mole_fraction_key_ = Keys::readKey(*plist_, domain_, "mole fraction", "mole_fraction");
     //mole_fraction components are accessed by mole_fraction[i][c] where i is the component and c is the cell
+    // pH of the geochemistry engine (Alquimia_PK's "pH" auxiliary output), when the input has chemistry
+    ph_key_ = Keys::readKey(*plist_, domain_, "pH", "pH");
 
     //Flow
     porosity_key_ = Keys::readKey(*plist_, domain_, "porosity", "porosity");
@@ -166,6 +184,39 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
     for (int k = 0; k < mole_fraction_num_; ++k) {
       subsurface_mole_fraction_source_dof_keys_.push_back(
         subsurface_mole_fraction_source_ecosim_key_ + "." + std::to_string(k));
+    }
+
+    // pH that EcoSIM sees where the geochemistry engine does not provide one (no chemistry in the input, or
+    // before the engine has run). Without a pH EcoSIM's array is 0, which doubles the maintenance respiration
+    // and makes the nitrous acid of chemodenitrification a molar solution.
+    default_ph_ = plist_->get<double>("default pH [-]", 7.0);
+    if (!(default_ph_ > 0.0 && default_ph_ <= 14.0)) {
+      Errors::Message msg;
+      msg << "EcoSIM: \"default pH [-]\" must be in (0, 14], got " << default_ph_;
+      Exceptions::amanzi_throw(msg);
+    }
+
+    // Alkalinity: the proton (total H+) source of the engine that follows from the charged sources of EcoSIM.
+    // Every EcoSIM process is neutral as a whole, so with z_k the charge of the engine species that receives
+    // source S_k, the source of total H+ is  - sum_k z_k S_k  (mineralization of N, +1 alkalinity per N;
+    // nitrification, +2 acid; respiration CO2 entering as HCO3-, +1 acid per C). The names of the transported
+    // components come from the state (the engine's primary species, in its order) and the charges from the names
+    // (ChargeFromName); both are resolved in Initialize().
+    for (const char* removed : { "component names", "component charges [-]" }) {
+      if (plist_->isParameter(removed) || plist_->isSublist(removed)) {
+        Errors::Message msg;
+        msg << "EcoSIM: \"" << removed << "\" is no longer a parameter of the EcoSIM PK: the component names "
+            << "are taken from the transport state and the charges are derived from the names; remove it";
+        Exceptions::amanzi_throw(msg);
+      }
+    }
+    if (plist_->isParameter("proton component")) {
+      if (!microbe_bool) {
+        Errors::Message msg;
+        msg << "EcoSIM: \"proton component\" needs \"microbe model\" = true (the sources are the microbe model's)";
+        Exceptions::amanzi_throw(msg);
+      }
+      proton_name_ = plist_->get<std::string>("proton component");
     }
 
     // EcoSIM internal state entries (by ATS name) to visualize; none by default
@@ -584,6 +635,56 @@ void EcoSIM::Initialize() {
     std::cout << "mole fraction number: " << mole_fraction.NumVectors() << std::endl;
   }
   Teuchos::OSTab tab = vo_->getOSTab();
+
+  // Proton source: component names from the state (published by transport, after the chemistry engine has set
+  // them), charges from the names
+  if (!proton_name_.empty()) {
+    const std::vector<std::string>* names = S_->GetRecordSet(mole_fraction_key_).subfieldnames();
+    if (names == nullptr || static_cast<int>(names->size()) != mole_fraction_num_) {
+      Errors::Message msg;
+      msg << "EcoSIM: \"proton component\" needs the names of the transported components, which the state "
+          << "has " << (names == nullptr ? std::string("not") : std::to_string(names->size()) + " of") << " for \""
+          << mole_fraction_key_ << "\" (\"number of mole fraction components\" is " << mole_fraction_num_ << ")";
+      Exceptions::amanzi_throw(msg);
+    }
+    component_names_ = *names;
+    auto it = std::find(component_names_.begin(), component_names_.end(), proton_name_);
+    if (it == component_names_.end()) {
+      Errors::Message msg;
+      msg << "EcoSIM: proton component \"" << proton_name_ << "\" is not one of the transported components";
+      Exceptions::amanzi_throw(msg);
+    }
+    proton_index_ = static_cast<int>(it - component_names_.begin());
+    component_charges_.clear();
+    for (int k = 0; k != static_cast<int>(component_names_.size()); ++k) {
+      const double z = ChargeFromName(component_names_[k]);
+      if (k != proton_index_ && z != 0.0) component_charges_.emplace_back(k, z);
+    }
+    if (vo_->os_OK(Teuchos::VERB_LOW)) {
+      *vo_->os() << "EcoSIM proton source: - sum(charge x source) onto \"" << proton_name_ << "\" (component "
+                 << proton_index_ << "), charges from the names:";
+      for (const auto& kz : component_charges_) {
+        *vo_->os() << " " << component_names_[kz.first] << "(" << kz.second << ")";
+      }
+      *vo_->os() << std::endl;
+    }
+  }
+
+  // pH: from the geochemistry engine when the state has its field, else the default everywhere
+  has_ph_ = microbe_bool && S_->HasRecord(ph_key_, Tags::DEFAULT);
+  if (vo_->os_OK(Teuchos::VERB_LOW)) {
+    *vo_->os() << "EcoSIM pH: " << (has_ph_ ? "from \"" + ph_key_ + "\" (default " : "constant ")
+               << default_ph_ << (has_ph_ ? " where it is not set)" : "") << "; proton source from charges: "
+               << (proton_index_ >= 0 ? component_names_[proton_index_] + " (" +
+                                          std::to_string(component_charges_.size()) + " charged sources)"
+                                      : std::string("off"))
+               << std::endl;
+  }
+  if (has_ph_ && proton_index_ < 0 && vo_->os_OK(Teuchos::VERB_LOW)) {
+    *vo_->os() << "EcoSIM note: the state has a geochemistry pH but \"proton component\" is not set, so the "
+               << "acid-base effect of EcoSIM's nitrogen and carbon transformations does not reach the engine."
+               << std::endl;
+  }
 
   num_columns_ = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
 
@@ -1236,6 +1337,13 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
     mole_fraction= S_->GetPtr<CompositeVector>(mole_fraction_key_, water_tag)->ViewComponent("cell").get();
     mole_fraction_num = mole_fraction->NumVectors();
   }
+
+  // pH of the geochemistry engine (read-only); the engine's PK owns it
+  Teuchos::RCP<const Epetra_MultiVector> ph_field;
+  ph_default_cells_ = 0;
+  if (has_ph_) {
+    ph_field = S_->GetPtr<CompositeVector>(ph_key_, water_tag)->ViewComponent("cell", false);
+  }
   
   const Epetra_Vector& liquid_saturation = *(*S_->Get<CompositeVector>(saturation_liquid_key_, water_tag).ViewComponent("cell", false))(0);
   const Epetra_Vector& water_content = *(*S_->Get<CompositeVector>(water_content_key_, water_tag).ViewComponent("cell", false))(0);
@@ -1317,6 +1425,7 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
   auto col_cap_pres = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
 
   auto col_mole_fraction = Teuchos::rcp(new Epetra_SerialDenseMatrix(ncells_per_col_,mole_fraction_num));
+  auto col_ph = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
 
   //Gather columns on this process:
   num_columns_global = mesh_surf_->getMap(AmanziMesh::Entity_kind::CELL,false).NumGlobalElements();
@@ -1351,6 +1460,9 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
 
     if(microbe_bool) {
       MatrixFieldToColumn_(column, *mole_fraction, col_mole_fraction.ptr());
+    }
+    if (has_ph_) {
+      FieldToColumn_(column, *(*ph_field)(0), col_ph.ptr());
     }
     
     // This is for computing depth
@@ -1455,6 +1567,20 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
         
           environment.mole_fraction.data[index] = (*col_mole_fraction)(i,k);
         }
+      }
+    }
+
+    // pH per cell; a value outside (0, 14] (the engine's field holds a sentinel until its first step) or no
+    // engine at all takes the default
+    if (microbe_bool) {
+      for (int i = 0; i < ncells_per_col_; ++i) {
+        double ph = default_ph_;
+        if (has_ph_) {
+          const double engine_ph = (*col_ph)[i];
+          if (std::isfinite(engine_ph) && engine_ph > 0.0 && engine_ph <= 14.0) ph = engine_ph;
+          else ++ph_default_cells_;
+        }
+        environment.ph.data[column * ncells_per_col_ + i] = ph;
       }
     }
     
@@ -1623,6 +1749,17 @@ void EcoSIM::CopyFromEcoSIM_process(const int column,
         }
       }
       MatrixColumnToField_(col, subsurface_mole_fraction_source, col_ss_mole_frac_source.ptr());
+    }
+    // Alkalinity: the source of total H+ of the engine is minus the charge-weighted sum of the other sources
+    // (all in mol m^-3 s^-1 of the engine species); see the constructor.
+    if (proton_index_ >= 0) {
+      for (int c = 0; c != subsurface_mole_fraction_source.MyLength(); ++c) {
+        double charge_rate = 0.0;
+        for (const auto& kz : component_charges_) {
+          charge_rate += kz.second * subsurface_mole_fraction_source[kz.first][c];
+        }
+        subsurface_mole_fraction_source[proton_index_][c] -= charge_rate;
+      }
     }
     changedEvaluatorPrimary(subsurface_mole_fraction_source_ecosim_key_, tag_next_, *S_);
 
@@ -1804,6 +1941,10 @@ int EcoSIM::AdvanceSingleProcess(double dt, int proc)
 	}
 
 	CopyToEcoSIM_process(proc, eco_env_, eco_feedback_, Tags::DEFAULT);
+	if (ph_default_cells_ > 0 && vo_->os_OK(Teuchos::VERB_HIGH)) {
+	  *vo_->os() << "EcoSIM pH: " << ph_default_cells_ << " cells took the default pH "
+	             << default_ph_ << " (the engine's pH was not set there)" << std::endl;
+	}
 
 	eco_engine_->Advance(dt, eco_env_, eco_feedback_, eco_istate_, eco_sizes_, num_iterations, num_columns);
 
