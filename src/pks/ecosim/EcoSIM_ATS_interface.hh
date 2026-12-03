@@ -19,7 +19,7 @@ Engine code are adapted from Alquimia as well.
 EXCHANGE CONTAINERS
 
    EcoConfig         ATS -> EcoSIM, once at setup: heat capacity, field
-                     capacity, wilting point, the four flags, PFT file.
+                     capacity and wilting point potentials, the four flags, PFT file.
    EcoEnvironment    ATS -> EcoSIM, at setup and every advance: soil state and
                      properties, column geometry, meteorological forcing,
                      prescribed vegetation, atmosphere composition, clock.
@@ -47,9 +47,17 @@ Structures for looping over cells of columns were adapted from ATS's simpleBGC c
 
    * `"heat capacity [MJ mol^-1 K^-1]`" ``[double]]`` **0.02** heat capacity of the soil layers
 
-   * `"Field Capacity [MPa]`" ``[double]]`` **-0.033** pressure at field capacity
+   * `"field capacity [Mpa]`" ``[double]]`` **-0.033** water potential at field capacity (< 0)
 
-   * `"Wilting Point [MPa]`" ``[double]]`` **-1.5** pressure at wilting point
+   * `"wilting point [Mpa]`" ``[double]]`` **-1.5** water potential at wilting point (< 0)
+
+   * `"air dry potential [Mpa]`" ``[double]]`` **-2500** water potential of the air-dry soil (< wilting point; EcoSIM's PSIHY)
+
+   * `"water retention model parameters`" ``[string]`` **WRM parameters** the shared model-parameter list of the
+     liquid retention curves (the one the flow PK's saturation evaluators use). Per layer, EcoSIM's field capacity,
+     wilting point and air-dry content are porosity times the liquid saturation of that curve at the three potentials
+     (capillary pressure [Pa] = -potential [MPa] * 1e6); they are sent in EcoEnvironment (field_capacity,
+     wilting_point, air_dry_content). The curve is the liquid-only one, without the ice term of ATS's saturation.
 
    * `"initial time step [s]`" ``[double]]`` **3600.0** EcoSIM is an hourly model so the
      standard is to run it after the end of hour 1
@@ -250,6 +258,7 @@ Structures for looping over cells of columns were adapted from ATS's simpleBGC c
 #include "PK_Physical_Default.hh"
 #include "PK_Physical.hh"
 #include "MeshPartition.hh"
+#include "wrm_partition.hh"
 
 namespace Amanzi {
 namespace EcoSIM {
@@ -470,9 +479,12 @@ class EcoSIM : public PK_Physical_Default {
   Teuchos::RCP<EcoEngine> eco_engine_;
 
   double atm_n2_, atm_o2_, atm_co2_, atm_ch4_, atm_n2o_, atm_h2_, atm_nh3_;
-  double pressure_at_field_capacity, pressure_at_wilting_point;
+  double pressure_at_field_capacity, pressure_at_wilting_point;  // soil water potentials [MPa] (< 0)
+  double pressure_at_air_dry_;                                   // air-dry potential [MPa], EcoSIM's PSIHY
+  Teuchos::RCP<Flow::WRMPartition> wrms_;  // liquid-only retention curves of the flow PK: field capacity, wilting point, air-dry content
   double wind_speed_ref_height_;
   double soil_surface_roughness_;
+  double soil_sand_, soil_silt_, mean_annual_soil_T_;  // soil properties EcoSIM needs and ATS does not carry
 
  private:
   EcoConfig eco_config_ = {};

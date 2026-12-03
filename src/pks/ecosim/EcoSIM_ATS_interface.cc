@@ -171,8 +171,19 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
 
     //Starting values and parameters for precribed phenology / albedo
 
-    pressure_at_field_capacity = plist_->get<double>("field capacity [Mpa]");
-    pressure_at_wilting_point = plist_->get<double>("wilting point [Mpa]");
+    // water potentials that define the soil water limits of EcoSIM; per layer they become water contents through the
+    // retention curve of the flow PK (see Setup, CopyToEcoSIM_process)
+    pressure_at_field_capacity = plist_->get<double>("field capacity [Mpa]", -0.033);
+    pressure_at_wilting_point = plist_->get<double>("wilting point [Mpa]", -1.5);
+    pressure_at_air_dry_ = plist_->get<double>("air dry potential [Mpa]", -2500.0);
+    if (!(pressure_at_field_capacity < 0.0 && pressure_at_wilting_point < 0.0 &&
+          pressure_at_field_capacity > pressure_at_wilting_point &&
+          pressure_at_wilting_point > pressure_at_air_dry_)) {
+      Errors::Message msg;
+      msg << "EcoSIM: the water potentials must satisfy 0 > field capacity > wilting point > air dry (MPa); got "
+          << pressure_at_field_capacity << ", " << pressure_at_wilting_point << ", " << pressure_at_air_dry_;
+      Exceptions::amanzi_throw(msg);
+    }
     p_bool = plist_->get<bool>("EcoSIM precipitation", false);
     a_bool = plist_->get<bool>("prescribe snow albedo", false);
     pheno_bool = plist_->get<bool>("prescribe phenology", false);
@@ -180,6 +191,18 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
     num_pfts = plist_->get<int>("number of pfts", 1);
     wind_speed_ref_height_ = plist_->get<double>("wind speed reference height [m]", 3.0);
     soil_surface_roughness_ = plist_->get<double>("soil surface roughness height [m]", 0.001);
+    // Soil properties of the microbial model that ATS has no fields for, in the units of EcoSIM's grid file: the texture sets
+    // the humus fraction of microbial necromass. Uniform over the column; defaults are a loam. (The exchange capacities are
+    // fixed in EcoSIM's SharedDataMod.)
+    soil_sand_ = plist_->get<double>("sand content [g kg^-1]", 400.0);
+    soil_silt_ = plist_->get<double>("silt content [g kg^-1]", 400.0);
+    // the shift of the microbial temperature response follows from it (EcoSIM: TempOffset = f(mean annual soil temperature))
+    mean_annual_soil_T_ = plist_->get<double>("mean annual soil temperature [K]", -1.0);
+    if (soil_sand_ < 0 || soil_silt_ < 0 || soil_sand_ + soil_silt_ > 1000.0) {
+      Errors::Message msg;
+      msg << "EcoSIM: sand and silt (g kg^-1) must be >= 0 and sum to at most 1000";
+      Exceptions::amanzi_throw(msg);
+    }
     mole_fraction_num_ = plist_->get<int>("number of mole fraction components", 1);
     for (int k = 0; k < mole_fraction_num_; ++k) {
       subsurface_mole_fraction_source_dof_keys_.push_back(
@@ -372,6 +395,13 @@ void EcoSIM::Setup() {
   //Need to do some basic setup of the columns:
   mesh_surf_ = S_->GetMesh(domain_surface_);
   mesh_ = S_->GetMesh(domain_);
+
+  // the liquid retention curves of the flow PK (the base WRM, not ATS's saturation with the ice term)
+  {
+    std::string wrm_name = plist_->get<std::string>("water retention model parameters", "WRM parameters");
+    Teuchos::ParameterList wrm_plist = S_->GetModelParameters(wrm_name);
+    wrms_ = Flow::createWRMPartition(wrm_plist);
+  }
   int num_columns_ =
     mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
 
@@ -1322,6 +1352,9 @@ void EcoSIM::CopyConfigToEcoSIM_(EcoConfig& config)
   config.microbe_bool = microbe_bool;
   config.wind_speed_ref_height = wind_speed_ref_height_;
   config.soil_surface_roughness = soil_surface_roughness_;
+  config.sand_content = soil_sand_;
+  config.silt_content = soil_silt_;
+  config.mean_annual_soil_temperature = mean_annual_soil_T_;
   config.pft_file = engine_inputfile.data();
 }
 
@@ -1404,6 +1437,30 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
   auto& canopy_snow_in = *S_->GetW<CompositeVector>(canopy_snow_key_,tag_next_,canopy_snow_key_).ViewComponent("cell");
   
 
+  // Soil water limits of every cell from the retention curve of the flow PK: volumetric water content at the field
+  // capacity, wilting point and air-dry potentials (capillary pressure [Pa] = -potential [MPa] * 1e6).
+  if (!wrms_->first->initialized()) {  // the regions of the curves on the subsurface mesh, as the WRM evaluator does
+    wrms_->first->Initialize(mesh_, -1);
+    wrms_->first->Verify();
+  }
+  Epetra_Vector fc_cells(porosity.Map()), wp_cells(porosity.Map()), dry_cells(porosity.Map());
+  for (int c = 0; c != porosity.MyLength(); ++c) {
+    Flow::WRM& wrm = *wrms_->second[(*wrms_->first)[c]];
+    fc_cells[c] = porosity[c] * wrm.saturation(-pressure_at_field_capacity * 1.0e6);
+    wp_cells[c] = porosity[c] * wrm.saturation(-pressure_at_wilting_point * 1.0e6);
+    dry_cells[c] = porosity[c] * wrm.saturation(-pressure_at_air_dry_ * 1.0e6);
+    // porosity > field capacity > wilting point > air-dry content (a cell without porosity is not set up yet)
+    if (porosity[c] > 0.0 && !(porosity[c] > fc_cells[c] && fc_cells[c] > wp_cells[c] && wp_cells[c] > dry_cells[c])) {
+      Errors::Message msg;
+      msg << "EcoSIM: the retention curve gives water contents that are not ordered, porosity > field capacity > wilting point > "
+          << "air dry, in cell " << c << ": " << porosity[c] << ", " << fc_cells[c] << ", " << wp_cells[c] << ", " << dry_cells[c];
+      Exceptions::amanzi_throw(msg);
+    }
+  }
+  auto col_fc = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
+  auto col_wp_lim = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
+  auto col_dry = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
+
   auto col_porosity = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
   auto col_l_sat = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
   auto col_l_dens = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
@@ -1442,6 +1499,9 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
 
   for (int column=0; column!=num_columns_local; ++column) {
     FieldToColumn_(column,porosity,col_porosity.ptr());
+    FieldToColumn_(column,fc_cells,col_fc.ptr());
+    FieldToColumn_(column,wp_cells,col_wp_lim.ptr());
+    FieldToColumn_(column,dry_cells,col_dry.ptr());
     FieldToColumn_(column,liquid_saturation,col_l_sat.ptr());
     FieldToColumn_(column,water_content,col_wc.ptr());
     //FieldToColumn_(column,relative_permeability,col_relative_permeability.ptr());
@@ -1504,6 +1564,9 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
       environment.liquid_density.data[column * ncells_per_col_ + i] = (*col_l_dens)[i];
       environment.rock_density.data[column * ncells_per_col_ + i] = (*col_r_dens)[i];
       environment.porosity.data[column * ncells_per_col_ + i] = (*col_porosity)[i];
+      environment.field_capacity.data[column * ncells_per_col_ + i] = (*col_fc)[i];
+      environment.wilting_point.data[column * ncells_per_col_ + i] = (*col_wp_lim)[i];
+      environment.air_dry_content.data[column * ncells_per_col_ + i] = (*col_dry)[i];
       environment.water_content.data[column * ncells_per_col_ + i] = (*col_wc)[i];
       environment.hydraulic_conductivity.data[column * ncells_per_col_ + i] = (*col_h_cond)[i];
       //environment.bulk_density.data[column * ncells_per_col_ + i] = (*col_b_dens)[i];

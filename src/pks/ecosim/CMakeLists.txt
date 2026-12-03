@@ -24,6 +24,8 @@ if(ENABLE_ECOSIM)
     include_directories(${ATS_SOURCE_DIR}/src/pks)
     include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim)
     include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/data)
+    # the liquid retention curves (WRM) of the flow PK: field capacity, wilting point and air-dry content
+    include_directories(${ATS_SOURCE_DIR}/src/pks/flow/constitutive_relations/wrm)
     #include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/constitutive_relations/bulk_density)
     include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/constitutive_relations/hydraulic_conductivity)
     #include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/constitutive_relations/matric_pressure)
@@ -87,6 +89,7 @@ if(ENABLE_ECOSIM)
       ats_operators
       ats_ecosim_data
       ats_ecosim_relations
+      ats_flow_relations
       ${NetCDF_C_LIBRARIES}
    )
 

@@ -257,6 +257,9 @@ void AllocateEcoEnvironment(EcoEnvironment* env, int ncells_per_col_, int num_co
   AllocateEcoMatrixDouble(nc, ncol, &(env->ice_density));
   AllocateEcoMatrixDouble(nc, ncol, &(env->rock_density));
   AllocateEcoMatrixDouble(nc, ncol, &(env->porosity));
+  AllocateEcoMatrixDouble(nc, ncol, &(env->field_capacity));
+  AllocateEcoMatrixDouble(nc, ncol, &(env->wilting_point));
+  AllocateEcoMatrixDouble(nc, ncol, &(env->air_dry_content));
   AllocateEcoMatrixDouble(nc, ncol, &(env->water_content));
   AllocateEcoMatrixDouble(nc, ncol, &(env->matric_pressure));
   AllocateEcoMatrixDouble(nc, ncol, &(env->temperature));
@@ -301,6 +304,9 @@ void FreeEcoEnvironment(EcoEnvironment* env) {
     FreeEcoMatrixDouble(&(env->ice_density));
     FreeEcoMatrixDouble(&(env->rock_density));
     FreeEcoMatrixDouble(&(env->porosity));
+    FreeEcoMatrixDouble(&(env->field_capacity));
+    FreeEcoMatrixDouble(&(env->wilting_point));
+    FreeEcoMatrixDouble(&(env->air_dry_content));
     FreeEcoMatrixDouble(&(env->water_content));
     FreeEcoMatrixDouble(&(env->matric_pressure));
     FreeEcoMatrixDouble(&(env->temperature));

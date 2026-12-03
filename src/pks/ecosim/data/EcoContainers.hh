@@ -119,6 +119,9 @@ extern "C" {
     double wind_speed_ref_height;  /* wind speed measurement height [m] */
     double soil_surface_roughness; /* soil surface roughness height [m] */
     bool ponded_aware;      /* EcoSIM cover fractions account for the ATS pond */
+    double sand_content;              /* sand of the mineral soil [g kg^-1] */
+    double silt_content;              /* silt of the mineral soil [g kg^-1]; clay is the rest of 1000 */
+    double mean_annual_soil_temperature; /* [K]; <= 0: the initial temperature of the top soil layer */
     char* pft_file;         /* PFT parameter file, owned by the PK */
   } EcoConfig;
 
@@ -130,6 +133,9 @@ extern "C" {
     EcoMatrixDouble ice_density;            /* zeros when has_ice (not filled from a field) */
     EcoMatrixDouble rock_density;
     EcoMatrixDouble porosity;
+    EcoMatrixDouble field_capacity;         /* volumetric water content at the field-capacity potential, from the ATS WRM [m3 m-3] */
+    EcoMatrixDouble wilting_point;          /* volumetric water content at the wilting-point potential, from the ATS WRM [m3 m-3] */
+    EcoMatrixDouble air_dry_content;        /* volumetric water content at the air-dry potential (EcoSIM PSIHY), from the ATS WRM [m3 m-3] */
     EcoMatrixDouble water_content;
     EcoMatrixDouble matric_pressure;        /* from capillary_pressure_gas_liq */
     EcoMatrixDouble temperature;
