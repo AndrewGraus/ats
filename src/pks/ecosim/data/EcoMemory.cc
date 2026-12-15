@@ -266,6 +266,9 @@ void AllocateEcoEnvironment(EcoEnvironment* env, int ncells_per_col_, int num_co
   AllocateEcoMatrixDouble(nc, ncol, &(env->gas_saturation));
   AllocateEcoMatrixDouble(nc, ncol, &(env->ice_saturation));
   AllocateEcoMatrixDouble(nc, ncol, &(env->relative_permeability));
+  AllocateEcoMatrixDouble(nc, ncol, &(env->permeability));
+  AllocateEcoMatrixDouble(nc, ncol, &(env->viscosity));
+  AllocateEcoMatrixDouble(nc, ncol, &(env->residual_saturation));
   AllocateEcoMatrixDouble(nc, ncol, &(env->thermal_conductivity));
   AllocateEcoMatrixDouble(nc, ncol, &(env->volume));
   AllocateEcoMatrixDouble(nc, ncol, &(env->depth));
@@ -309,6 +312,9 @@ void FreeEcoEnvironment(EcoEnvironment* env) {
     FreeEcoMatrixDouble(&(env->gas_saturation));
     FreeEcoMatrixDouble(&(env->ice_saturation));
     FreeEcoMatrixDouble(&(env->relative_permeability));
+    FreeEcoMatrixDouble(&(env->permeability));
+    FreeEcoMatrixDouble(&(env->viscosity));
+    FreeEcoMatrixDouble(&(env->residual_saturation));
     FreeEcoMatrixDouble(&(env->thermal_conductivity));
     FreeEcoMatrixDouble(&(env->volume));
     FreeEcoMatrixDouble(&(env->depth));

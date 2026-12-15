@@ -41,6 +41,9 @@
 
 #include "PK_Helpers.hh"
 #include "Reader.hh"
+#include "rel_perm_evaluator.hh"
+#include "TensorVector.hh"
+#include "wrm_partition.hh"
 #include "EcoSIM_ATS_interface.hh"
 
 namespace Amanzi {
@@ -69,7 +72,9 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
     saturation_gas_key_ = Keys::readKey(*plist_,domain_,"saturation gas", "saturation_gas");
     saturation_ice_key_ = Keys::readKey(*plist_,domain_,"saturation ice", "saturation_ice");
     water_content_key_ = Keys::readKey(*plist_,domain_,"water content","water_content");
-    //relative_permeability_key_ = Keys::readKey(*plist_,domain_,"relative permeability","relative_permeability");
+    relative_permeability_key_ = Keys::readKey(*plist_,domain_,"relative permeability","relative_permeability");
+    permeability_key_ = Keys::readKey(*plist_,domain_,"permeability","permeability");
+    viscosity_key_ = Keys::readKey(*plist_,domain_,"viscosity","viscosity_liquid");
     //matric_pressure_key_ = Keys::readKey(*plist_,domain_,"matric pressure","matric_pressure");
     cap_pres_key_ = Keys::readKey(*plist_, domain_, "capillary pressure key", "capillary_pressure_gas_liq");
     //liquid_density_key_ = Keys::readKey(*plist_, domain_, "mass density liquid", "mass_density_liquid");
@@ -701,7 +706,8 @@ bool EcoSIM::AdvanceStep(double t_old, double t_new, bool reinit) {
   S_->GetEvaluator(porosity_key_, Tags::DEFAULT).Update(*S_, name_);
   S_->GetEvaluator(saturation_liquid_key_, Tags::DEFAULT).Update(*S_, name_);
   S_->GetEvaluator(water_content_key_, Tags::DEFAULT).Update(*S_, name_);
-  //S_->GetEvaluator(relative_permeability_key_, Tags::DEFAULT).Update(*S_, name_);
+  S_->GetEvaluator(permeability_key_, Tags::DEFAULT).Update(*S_, name_);
+  S_->GetEvaluator(viscosity_key_, Tags::DEFAULT).Update(*S_, name_);
   S_->GetEvaluator(liquid_density_key_, Tags::DEFAULT).Update(*S_, name_);
   S_->GetEvaluator(rock_density_key_, Tags::DEFAULT).Update(*S_, name_);
   S_->GetEvaluator(T_key_, Tags::DEFAULT).Update(*S_, name_);
@@ -907,6 +913,25 @@ bool EcoSIM::AdvanceStep(double t_old, double t_new, bool reinit) {
 }
 
 // helper function for pushing field to column
+// The water retention model partition ATS evaluates relative permeability and saturation
+// with. EcoSIM reads its residual saturation from it, so the soil it sees is ATS's.
+Teuchos::RCP<Flow::WRMPartition> EcoSIM::GetWRMs_(const Tag& tag)
+{
+  auto* rel_perm = dynamic_cast<Flow::RelPermEvaluator*>(&S_->GetEvaluator(relative_permeability_key_, tag));
+  if (rel_perm == nullptr) {
+    Errors::Message msg;
+    msg << "EcoSIM PK: \"" << relative_permeability_key_ << "\" must be the evaluator type "
+        << "\"relative permeability, water retention model\", the EcoSIM soil hydraulics are read from it";
+    Exceptions::amanzi_throw(msg);
+  }
+  Teuchos::RCP<Flow::WRMPartition> wrms = rel_perm->get_WRMs();
+  if (!wrms->first->initialized()) {
+    wrms->first->Initialize(mesh_, -1);
+    wrms->first->Verify();
+  }
+  return wrms;
+}
+
 void EcoSIM::FieldToColumn_(AmanziMesh::Entity_ID column, const Epetra_Vector& vec,
        Teuchos::Ptr<Epetra_SerialDenseVector> col_vec)
 {
@@ -1160,7 +1185,20 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
   
   const Epetra_Vector& liquid_saturation = *(*S_->Get<CompositeVector>(saturation_liquid_key_, water_tag).ViewComponent("cell", false))(0);
   const Epetra_Vector& water_content = *(*S_->Get<CompositeVector>(water_content_key_, water_tag).ViewComponent("cell", false))(0);
-  //const Epetra_Vector& relative_permeability = *(*S_->Get<CompositeVector>(relative_permeability_key_, water_tag).ViewComponent("cell", false))(0);
+  // soil hydraulic properties: the water retention model is ATS's
+  // ATS stores permeability multiplied by "permeability rescaling" (Richards, default 1e7) and its
+  // relative_permeability field is k_rel*n_l/mu/rescaling, so k_rel is taken from the WRM itself
+  const double perm_scale = S_->Get<double>("permeability_rescaling", Tags::DEFAULT);
+  const TensorVector& permeability = S_->Get<TensorVector>(permeability_key_, water_tag);
+  const Epetra_Vector& viscosity = *(*S_->Get<CompositeVector>(viscosity_key_, water_tag).ViewComponent("cell", false))(0);
+  Teuchos::RCP<Flow::WRMPartition> wrms = GetWRMs_(water_tag);
+  // ice, when the model has it
+  const Epetra_Vector* ice_saturation_vec = nullptr;
+  const Epetra_Vector* ice_density_vec = nullptr;
+  if (has_ice) {
+    ice_saturation_vec = &*(*S_->Get<CompositeVector>(saturation_ice_key_, water_tag).ViewComponent("cell", false))(0);
+    ice_density_vec = &*(*S_->Get<CompositeVector>(ice_density_key_, water_tag).ViewComponent("cell", false))(0);
+  }
   const Epetra_Vector& liquid_density = *(*S_->Get<CompositeVector>(liquid_density_key_, water_tag).ViewComponent("cell", false))(0);
   const Epetra_Vector& rock_density = *(*S_->Get<CompositeVector>(rock_density_key_, water_tag).ViewComponent("cell", false))(0);
   const Epetra_Vector& cell_volume = *(*S_->Get<CompositeVector>(cell_volume_key_, water_tag).ViewComponent("cell", false))(0);
@@ -1236,6 +1274,9 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
   auto col_ss_water_source = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
   //auto col_depth_c = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
   auto col_cap_pres = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
+  auto col_perm = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
+  auto col_visc = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
+  auto col_sres = Teuchos::rcp(new Epetra_SerialDenseVector(ncells_per_col_));
 
   auto col_mole_fraction = Teuchos::rcp(new Epetra_SerialDenseMatrix(ncells_per_col_,mole_fraction_num));
 
@@ -1250,7 +1291,24 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
     FieldToColumn_(column,porosity,col_porosity.ptr());
     FieldToColumn_(column,liquid_saturation,col_l_sat.ptr());
     FieldToColumn_(column,water_content,col_wc.ptr());
-    //FieldToColumn_(column,relative_permeability,col_relative_permeability.ptr());
+    FieldToColumn_(column,viscosity,col_visc.ptr());
+    if (has_ice) {
+      FieldToColumn_(column,*ice_saturation_vec,col_i_sat.ptr());
+      FieldToColumn_(column,*ice_density_vec,col_i_dens.ptr());
+    }
+    {
+      // EcoSIM takes the mean of the horizontal and vertical conductivity; the permeability
+      // is a scalar, or a diagonal/full tensor with xx horizontal and the last entry vertical
+      auto cells_of_col = mesh_->columns.getCells(column);
+      for (std::size_t i = 0; i != cells_of_col.size(); ++i) {
+        const int c = cells_of_col[i];
+        const auto& K = permeability[c];
+        const int last = K.size() - 1;   // a scalar tensor has one entry: horizontal = vertical
+        (*col_perm)[i] = 0.5 * (K(0, 0) + K(last, last)) / perm_scale;
+        (*col_relative_permeability)[i] = wrms->second[(*wrms->first)[c]]->k_relative(liquid_saturation[c]);
+        (*col_sres)[i] = wrms->second[(*wrms->first)[c]]->residualSaturation();
+      }
+    }
     FieldToColumn_(column,liquid_density,col_l_dens.ptr());
     FieldToColumn_(column,rock_density,col_r_dens.ptr());
     FieldToColumn_(column,cell_volume,col_vol.ptr());
@@ -1318,6 +1376,9 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
       environment.rooting_depth_fraction.data[column * ncells_per_col_ + i] = (*col_rf)[i];
       environment.liquid_saturation.data[column * ncells_per_col_ + i] = (*col_l_sat)[i];
       environment.relative_permeability.data[column * ncells_per_col_ + i] = (*col_relative_permeability)[i];
+      environment.permeability.data[column * ncells_per_col_ + i] = (*col_perm)[i];
+      environment.viscosity.data[column * ncells_per_col_ + i] = (*col_visc)[i];
+      environment.residual_saturation.data[column * ncells_per_col_ + i] = (*col_sres)[i];
       environment.volume.data[column * ncells_per_col_ + i] = (*col_vol)[i];
       environment.depth.data[column * ncells_per_col_ + i] = (*col_depth)[i];
       //environment.depth_c.data[column * ncells_per_col_ + i] = (*col_depth_c)[i];

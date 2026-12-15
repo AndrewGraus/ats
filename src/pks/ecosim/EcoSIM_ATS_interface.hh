@@ -113,6 +113,16 @@ Structures for looping over cells of columns were adapted from ATS's simpleBGC c
    - `"Hydraulic Conductivity `[Pa]`
    - `"Matric Pressure`" `[Pa]`
 
+   WATER RETENTION MODEL (ATS is authoritative; EcoSIM takes these and does not rebuild the curve):
+   `"relative permeability`"   **relative_permeability**   k_rel of the water retention model, evaluated at the liquid saturation [-]
+   `"permeability`"            **permeability**            mean of the horizontal (xx) and vertical (zz) entries of the permeability tensor, with ATS's rescaling removed [m^2]
+   `"viscosity`"               **viscosity_liquid**        [Pa s]
+   `"saturation ice`"          **saturation_ice**          fraction of the pore volume, when the model has ice [-]
+   The residual liquid saturation is read from the water retention model partition of the
+   `"relative permeability, water retention model`" evaluator (it must be that evaluator type).
+   EcoSIM forms the root-uptake soil conductivity from k_rel, permeability and viscosity,
+   and the top-cell evaporation floor from the residual saturation.
+
    DEPENDENCIES
    //Sources
    Sign: positive = water or energy added to the ATS domain (e.g. root uptake
@@ -250,6 +260,7 @@ Structures for looping over cells of columns were adapted from ATS's simpleBGC c
 #include "PK_Physical_Default.hh"
 #include "PK_Physical.hh"
 #include "MeshPartition.hh"
+#include "wrm_partition.hh"
 
 namespace Amanzi {
 namespace EcoSIM {
@@ -350,6 +361,9 @@ class EcoSIM : public PK_Physical_Default {
   void FieldToColumn_(AmanziMesh::Entity_ID column, Teuchos::Ptr<Epetra_SerialDenseVector> vec,
           Teuchos::Ptr<Epetra_SerialDenseVector> col_vec);
 
+  // the water retention model partition of the relative permeability evaluator (ATS owns the soil curve)
+  Teuchos::RCP<Flow::WRMPartition> GetWRMs_(const Tag& tag);
+
   void MatrixFieldToColumn_(AmanziMesh::Entity_ID column, const Epetra_MultiVector& m_arr,
       Teuchos::Ptr<Epetra_SerialDenseMatrix> col_arr);
 
@@ -404,6 +418,8 @@ class EcoSIM : public PK_Physical_Default {
   Key elev_key_;
   Key water_content_key_;
   Key relative_permeability_key_;
+  Key permeability_key_;
+  Key viscosity_key_;
   Key liquid_density_key_;
   Key ice_density_key_;
   Key gas_density_key_;

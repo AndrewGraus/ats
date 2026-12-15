@@ -24,6 +24,7 @@ if(ENABLE_ECOSIM)
     include_directories(${ATS_SOURCE_DIR}/src/pks)
     include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim)
     include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/data)
+    include_directories(${ATS_SOURCE_DIR}/src/pks/flow/constitutive_relations/wrm)
     #include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/constitutive_relations/bulk_density)
     include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/constitutive_relations/hydraulic_conductivity)
     #include_directories(${ATS_SOURCE_DIR}/src/pks/ecosim/constitutive_relations/matric_pressure)
@@ -85,6 +86,7 @@ if(ENABLE_ECOSIM)
       ats_pks
       ats_eos
       ats_operators
+      ats_flow_relations
       ats_ecosim_data
       ats_ecosim_relations
       ${NetCDF_C_LIBRARIES}

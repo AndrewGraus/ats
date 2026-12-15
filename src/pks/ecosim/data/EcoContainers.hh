@@ -124,7 +124,7 @@ extern "C" {
     /* per cell: ncells_per_col_ x num_columns */
     EcoMatrixDouble liquid_density;         /* molar_density_liquid */
     EcoMatrixDouble gas_density;            /* not filled */
-    EcoMatrixDouble ice_density;            /* zeros when has_ice (not filled from a field) */
+    EcoMatrixDouble ice_density;            /* mass_density_ice [kg m^-3]; zeros without ice */
     EcoMatrixDouble rock_density;
     EcoMatrixDouble porosity;
     EcoMatrixDouble water_content;
@@ -134,8 +134,11 @@ extern "C" {
     EcoMatrixDouble bulk_density;           /* not filled */
     EcoMatrixDouble liquid_saturation;
     EcoMatrixDouble gas_saturation;         /* not filled */
-    EcoMatrixDouble ice_saturation;         /* zeros when has_ice (not filled from a field) */
-    EcoMatrixDouble relative_permeability;  /* zeros (not filled from a field) */
+    EcoMatrixDouble ice_saturation;         /* saturation_ice, fraction of the pore volume; zeros without ice */
+    EcoMatrixDouble relative_permeability;  /* relative_permeability of the water retention model [-] */
+    EcoMatrixDouble permeability;           /* intrinsic permeability [m^2]: mean of the horizontal and vertical components */
+    EcoMatrixDouble viscosity;              /* viscosity_liquid [Pa s] */
+    EcoMatrixDouble residual_saturation;    /* residual liquid saturation of the water retention model [-] */
     EcoMatrixDouble thermal_conductivity;   /* not filled */
     EcoMatrixDouble volume;
     EcoMatrixDouble depth;                  /* depth from the surface to the bottom of each cell [m] */
