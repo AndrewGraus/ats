@@ -281,9 +281,8 @@ class EcoSIM : public PK_Physical_Default {
   virtual void Initialize() final;
 
   // --provide timestep size
-  virtual double get_dt() final {
-    return dt_;
-  }
+  // With the exact hourly clock (the default) the step never crosses an hour boundary (see the .cc), else the constant dt_
+  virtual double get_dt() final;
 
   virtual void set_dt(double dt) final {
     dt_ = dt;
@@ -390,6 +389,8 @@ class EcoSIM : public PK_Physical_Default {
   std::string site_log_;  // site/calendar values and their sources, printed at setup
   double saved_time_;
   double current_time_;
+  bool exact_hourly_clock_ = true;   // run EcoSIM once per hour boundary crossed, counted as integers (see AdvanceSingleProcess); false = debugging only
+  double clock_tol_ = 1.0e-3;        // [s] a time this close below an hour boundary counts as on it
   double t_ecosim = 0.0;
   std::string engine_inputfile;
   std::string engine_name;

@@ -171,6 +171,13 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
 
     //Parameters for times and time of year
     dt_ = plist_->get<double>("initial time step");
+    // EcoSIM is an hourly model: the PK ends every step on the next hour boundary and runs EcoSIM when the integer
+    // number of hours elapsed grows, so it runs once every hour whatever the adaptive steps do. "exact hourly clock" = false
+    // is for debugging only: the earlier clock runs EcoSIM when 3600 s have passed since its last run, measured on the
+    // floating-point times of the steps, and with steps that do not end on the hour (no hourly output or observation to
+    // force them) it runs late, drifts off the hour grid and misses hours.
+    exact_hourly_clock_ = plist_->get<bool>("exact hourly clock", true);
+    clock_tol_ = plist_->get<double>("clock tolerance [s]", 1.0e-3);
     c_m_ = plist_->get<double>("heat capacity [MJ mol^-1 K^-1]");
     // site and calendar: each a value, a {"file", "header"} sublist, or a default
     year0_ = static_cast<int>(ReadSiteParameter_("starting year", "start year", nullptr));
@@ -599,19 +606,14 @@ void EcoSIM::Initialize() {
   S_->GetEvaluator(aspect_key_, Tags::DEFAULT).Update(*S_, name_);
   S_->GetEvaluator(slope_key_, Tags::DEFAULT).Update(*S_, name_);
 
-  //Loop over processes and Initalize EcoSIM on that process
-  int numProcesses, p_rank;
-  MPI_Comm_size(MPI_COMM_WORLD, &numProcesses);
+  // Initialize EcoSIM on this rank. Every MPI rank holds its own copy of EcoSIM (Fortran module state, no MPI inside
+  // it) and its own columns, so the ranks run concurrently; nothing here may assume that only one rank is in the
+  // section. Anything inside that is collective (an evaluator update that reduces over the ranks, for example) must
+  // be reached by every rank, the same number of times.
+  int p_rank;
   MPI_Comm_rank(MPI_COMM_WORLD, &p_rank);
-  for (int k = 0; k < numProcesses; ++k) {
-    MPI_Barrier(MPI_COMM_WORLD);
-    if (p_rank==k) {
-      num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
-
-      InitializeSingleProcess(p_rank);
-
-    }
-  }
+  num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
+  InitializeSingleProcess(p_rank);
 
   // verbose message
   if (vo_->os_OK(Teuchos::VERB_MEDIUM)) {
@@ -619,6 +621,17 @@ void EcoSIM::Initialize() {
     *vo_->os() << vo_->color("green") << "Initialization of PK was successful, T="
         << S_->get_time() << vo_->reset() << std::endl << std::endl;
   }
+}
+
+// Step size. EcoSIM itself asks for dt_ (the "initial time step", 3600 s) and nothing else sets it; the flow PKs make
+// the step smaller. With the exact hourly clock the step is also cut at the next hour boundary, so that the sums of
+// adaptive steps land on it (the coordinator takes the minimum over the PKs; the rounding of t + (boundary - t) is
+// absorbed by the clock tolerance in AdvanceSingleProcess).
+double EcoSIM::get_dt() {
+  if (!exact_hourly_clock_ || S_ == Teuchos::null) return dt_;
+  const double t = S_->get_time(tag_current_);
+  const double next_boundary = (std::floor((t + clock_tol_) / 3600.0) + 1.0) * 3600.0;
+  return std::min(dt_, next_boundary - t);
 }
 
 void EcoSIM::CommitStep(double t_old, double t_new, const Tag& tag) {
@@ -877,18 +890,11 @@ bool EcoSIM::AdvanceStep(double t_old, double t_new, bool reinit) {
   num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
   num_columns_global_ptype = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::ALL);
 
-  //Trying to loop over processors now:
-  int numProcesses, p_rank;
-  MPI_Comm_size(MPI_COMM_WORLD, &numProcesses);
+  // Advance EcoSIM on this rank; the ranks run concurrently (see Initialize)
+  int p_rank;
   MPI_Comm_rank(MPI_COMM_WORLD, &p_rank);
-  for (int k = 0; k < numProcesses; ++k) {
-    MPI_Barrier(MPI_COMM_WORLD);
-    if (p_rank==k) {
-      num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
-
-      AdvanceSingleProcess(dt, p_rank);
-    }
-  }
+  num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
+  AdvanceSingleProcess(dt, p_rank);
   // PLACE TIME AND YEAR ITERATOR HERE
   if (curr_day_ != 364) {
     curr_day_ = curr_day_ + 1;
@@ -1238,10 +1244,6 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
   num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
   num_columns_global_ptype = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::ALL);
 
-  int p_rank;
-  MPI_Comm_rank(MPI_COMM_WORLD, &p_rank);
-  MPI_Barrier(MPI_COMM_WORLD);
-
   num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
 
   for (int column=0; column!=num_columns_local; ++column) {
@@ -1448,10 +1450,8 @@ void EcoSIM::CopyFromEcoSIM_process(const int column,
   num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
   num_columns_global_ptype = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::ALL);
 
-  //Trying to loop over processors now:
   int p_rank;
   MPI_Comm_rank(MPI_COMM_WORLD, &p_rank);
-  MPI_Barrier(MPI_COMM_WORLD);
 
   for (int col=0; col!=num_columns_local; ++col) {
     if (std::isnan(feedback.surface_water_source.data[col]) ||
@@ -1611,8 +1611,27 @@ int EcoSIM::AdvanceSingleProcess(double dt, int proc)
   current_time_ = S_->get_time();        //Current time
   double& last_ecosim_time =
     S_->GetW<double>(heat_last_advance_time_key_, tag_next_, name_);
+  // Exact hourly clock: the hours elapsed are an integer, and so is the number of EcoSIM runs made (the state holds
+  // last_ecosim_time = hours done x 3600 exactly; a checkpoint with a drifted value is rounded to its nearest hour).
+  // The clock labels then come from the integer too: no hour is labelled twice or skipped.
+  long hours_now = 0, hours_done = 0;
+  bool run_due = false;
+  if (exact_hourly_clock_) {
+    hours_now = static_cast<long>(std::floor((current_time_ + clock_tol_) / 3600.0));
+    hours_done = std::lround(last_ecosim_time / 3600.0);
+    run_due = hours_now > hours_done;
+    if (hours_now - hours_done > 1) {
+      *vo_->os() << "EcoSIM clock: " << (hours_now - hours_done - 1) << " hour(s) were not run, between t = "
+                 << hours_done * 3600.0 << " s and t = " << hours_now * 3600.0
+                 << " s (a step crossed hour boundaries: the time step manager must be giving steps longer than get_dt())"
+                 << std::endl;
+    }
+  } else {
+    run_due = (current_time_ - last_ecosim_time >= 3600.0);
+  }
   // clock: time 0 is the starting year, day and hour (365-day calendar)
-  double t_clock = current_time_ + hour0_ * 3600.0;
+  const double t_label = exact_hourly_clock_ ? hours_now * 3600.0 : current_time_;
+  double t_clock = t_label + hour0_ * 3600.0;
   int total_days = static_cast<int>(t_clock / 86400.0);
   int current_day = (day0_ + total_days) % 365;
   int current_year = year0_ + ((day0_ + total_days)/365);
@@ -1624,8 +1643,8 @@ int EcoSIM::AdvanceSingleProcess(double dt, int proc)
 
   Teuchos::OSTab tab = vo_->getOSTab();
 
-  if (current_time_ - last_ecosim_time >= 3600.0) {
-    *vo_->os() << "Hour completed at total_time: " << current_time_
+  if (run_due) {
+    *vo_->os() << "Hour completed at total_time: " << t_label
                << ", Year: " << current_year << ", Day: " << current_day
                << ", Hour: " << current_hour << std::endl;
     *vo_->os() << "Running EcoSIM Advance: " << std::endl;
@@ -1646,7 +1665,7 @@ int EcoSIM::AdvanceSingleProcess(double dt, int proc)
 
     CopyFromEcoSIM_process(proc, eco_feedback_, Tags::DEFAULT);
 
-	last_ecosim_time = current_time_;
+	last_ecosim_time = t_label;
   }
 
   return 0;
