@@ -49,6 +49,53 @@
 namespace Amanzi {
 namespace EcoSIM {
 
+namespace {
+
+// Largest PFT count the EcoSIM arrays hold (JP in f90src/Mesh/GridConsts.F90).
+constexpr int kMaxPfts = 5;
+
+// A prescribed-vegetation function (LAI, SAI, vegetation type) is read per region as a
+// multi-dof function with one function per PFT. A single-dof function fills only the first
+// PFT: the other slots would silently stay 0, an empty slot. Fail on the XML instead.
+void CheckPftFunctionDofs(const Teuchos::ParameterList& eval_list, const std::string& key, int num_pfts)
+{
+  if (!eval_list.isSublist("function")) return;
+  const Teuchos::ParameterList& flist = eval_list.sublist("function");
+  for (auto it = flist.begin(); it != flist.end(); ++it) {
+    const std::string& region_name = flist.name(it);
+    if (!flist.isSublist(region_name)) continue;
+    const Teuchos::ParameterList& region_list = flist.sublist(region_name);
+    if (!region_list.isSublist("function")) continue;
+    const Teuchos::ParameterList& f = region_list.sublist("function");
+
+    int ndofs = 1;
+    if (f.isParameter("number of dofs") && f.isType<int>("number of dofs")) {
+      ndofs = f.get<int>("number of dofs");
+      for (int k = 1; k <= std::min(ndofs, num_pfts); ++k) {
+        if (!f.isSublist("dof " + std::to_string(k) + " function")) {
+          Errors::Message msg;
+          msg << "EcoSIM: evaluator \"" << key << "\", \"" << region_name << "\": \"number of dofs\" is "
+              << ndofs << " but the sublist \"dof " << k << " function\" is missing.";
+          Exceptions::amanzi_throw(msg);
+        }
+      }
+    } else if (f.isParameter("constant values")) {
+      ndofs = static_cast<int>(f.get<Teuchos::Array<double>>("constant values").size());
+    }
+
+    if (ndofs < num_pfts) {
+      Errors::Message msg;
+      msg << "EcoSIM: \"number of pfts\" is " << num_pfts << ", but evaluator \"" << key
+          << "\" (\"" << region_name << "\") defines " << ndofs << " dof(s). Give one function per PFT "
+          << "(\"number of dofs\" and \"dof k function\"); PFT slots without a function are silently "
+          << "empty. Use a function of 0 for an unused slot.";
+      Exceptions::amanzi_throw(msg);
+    }
+  }
+}
+
+} // namespace
+
 EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
                const Teuchos::RCP<Teuchos::ParameterList>& global_list,
                const Teuchos::RCP<State>& S,
@@ -306,6 +353,30 @@ void EcoSIM::Setup() {
       ncells_per_col_ = ncol_cells;
     } else {
       AMANZI_ASSERT(ncol_cells == ncells_per_col_);
+    }
+  }
+
+  // PFT slots live in the per-column arrays shared with EcoSIM: PFT k of a column is stored at
+  // column*ncells_per_col_ + k, and EcoSIM holds kMaxPfts of them. More PFTs than either would
+  // overwrite the next column. Decided on all ranks together (a rank without columns has no
+  // ncells_per_col_), so that every rank throws or none does.
+  {
+    int bad = (num_pfts < 1 || num_pfts > kMaxPfts ||
+               (ncells_per_col_ >= 0 && num_pfts > ncells_per_col_)) ? 1 : 0;
+    int any = 0;
+    MPI_Allreduce(&bad, &any, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (any) {
+      Errors::Message msg;
+      msg << "EcoSIM: \"number of pfts\" is " << num_pfts << "; it must be between 1 and "
+          << kMaxPfts << " (the EcoSIM maximum) and at most the number of cells in a column ("
+          << ncells_per_col_ << " here), because the PFT slots are stored in per-column arrays of that length.";
+      Exceptions::amanzi_throw(msg);
+    }
+  }
+  if (num_pfts > 1) {
+    for (const Key& key : {lai_key_, sai_key_, v_type_key_}) {
+      if (S_->FEList().isSublist(key))
+        CheckPftFunctionDofs(S_->FEList().sublist(key), key, num_pfts);
     }
   }
 
@@ -1286,6 +1357,43 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
   num_columns_global_ptype = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::ALL);
 
   num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
+
+  // Validate the prescribed vegetation before it is copied: a PFT with leaf or stem area needs a
+  // vegetation type (type 0 marks an empty slot), types are whole numbers >= 0, and areas are
+  // finite and >= 0. The result is shared across ranks before any rank throws, so that no rank is
+  // left waiting in a collective call.
+  {
+    int bad = 0;
+    std::ostringstream detail;
+    for (int column = 0; column != num_columns_local && !bad; ++column) {
+      for (int pft = 0; pft != num_pfts; ++pft) {
+        const double t = (*vegetation_type)[pft][column];
+        const double lai = (*LAI)[pft][column];
+        const double sai = (*SAI)[pft][column];
+        if (!std::isfinite(t) || !std::isfinite(lai) || !std::isfinite(sai) || lai < 0.0 || sai < 0.0) {
+          detail << "non-finite or negative value: type " << t << ", LAI " << lai << ", SAI " << sai;
+        } else if (t < 0.0 || std::fabs(t - std::round(t)) > 1.0e-6) {
+          detail << "vegetation type " << t << " is not a non-negative whole number";
+        } else if (std::lround(t) == 0 && (lai > 0.0 || sai > 0.0)) {
+          detail << "LAI " << lai << " and SAI " << sai << " but vegetation type 0 (an empty slot): "
+                 << "the vegetation type and the LAI/SAI definitions do not match";
+        } else {
+          continue;
+        }
+        detail << " in PFT slot " << (pft + 1) << " of local column " << column;
+        bad = 1;
+        break;
+      }
+    }
+    int any = 0;
+    MPI_Allreduce(&bad, &any, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (any) {
+      Errors::Message msg;
+      msg << "EcoSIM: invalid prescribed vegetation (surface-LAI, surface-SAI, surface-vegetation_type): "
+          << (bad ? detail.str() : std::string("found on another MPI rank"));
+      Exceptions::amanzi_throw(msg);
+    }
+  }
 
   for (int column=0; column!=num_columns_local; ++column) {
     FieldToColumn_(column,porosity,col_porosity.ptr());
