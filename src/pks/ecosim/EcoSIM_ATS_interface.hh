@@ -292,7 +292,6 @@ class EcoSIM : public PK_Physical_Default {
   virtual void Initialize() final;
 
   // --provide timestep size
-  // With the exact hourly clock (the default) the step never crosses an hour boundary (see the .cc), else the constant dt_
   virtual double get_dt() final;
 
   virtual void set_dt(double dt) final {
@@ -453,13 +452,10 @@ class EcoSIM : public PK_Physical_Default {
   Key surface_water_source_key_;
   Key subsurface_water_source_key_;
   Key surface_energy_source_ecosim_key_;
-  // Paired heat reference, the default linearized source, and accepted-energy ledger.
   Key heat_slope_key_, heat_reference_temperature_key_, heat_linearized_key_;
   Key heat_temperature_increment_key_, heat_correction_key_;
   Key heat_correction_energy_key_, heat_applied_key_, heat_last_advance_time_key_;
   bool semi_implicit_heat_ = true;
-  // EcoSIM reduces its exposed-soil cover by the area covered by the ATS pond
-  // (ATS keeps ownership of the pond).
   bool ponded_aware_ = false;
   Key ponded_depth_key_;
   bool pending_heat_valid_ = false;

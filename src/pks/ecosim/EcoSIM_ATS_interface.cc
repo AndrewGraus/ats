@@ -54,9 +54,7 @@ namespace {
 // Largest PFT count the EcoSIM arrays hold (JP in f90src/Mesh/GridConsts.F90).
 constexpr int kMaxPfts = 5;
 
-// A prescribed-vegetation function (LAI, SAI, vegetation type) is read per region as a
-// multi-dof function with one function per PFT. A single-dof function fills only the first
-// PFT: the other slots would silently stay 0, an empty slot. Fail on the XML instead.
+// Checks consistency of pft input to what is required
 void CheckPftFunctionDofs(const Teuchos::ParameterList& eval_list, const std::string& key, int num_pfts)
 {
   if (!eval_list.isSublist("function")) return;
@@ -223,11 +221,6 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
 
     //Parameters for times and time of year
     dt_ = plist_->get<double>("initial time step");
-    // EcoSIM is an hourly model: the PK ends every step on the next hour boundary and runs EcoSIM when the integer
-    // number of hours elapsed grows, so it runs once every hour whatever the adaptive steps do. "exact hourly clock" = false
-    // is for debugging only: the earlier clock runs EcoSIM when 3600 s have passed since its last run, measured on the
-    // floating-point times of the steps, and with steps that do not end on the hour (no hourly output or observation to
-    // force them) it runs late, drifts off the hour grid and misses hours.
     exact_hourly_clock_ = plist_->get<bool>("exact hourly clock", true);
     clock_tol_ = plist_->get<double>("clock tolerance [s]", 1.0e-3);
     c_m_ = plist_->get<double>("heat capacity [MJ mol^-1 K^-1]");
@@ -243,7 +236,7 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
     curr_day_ = day0_;
     curr_year_ = year0_;
 
-    //This initializes the engine (found in BGCEngine.cc) This is the code that
+    //This initializes the engine (found in EcoEngine.cc) This is the code that
     //actually points to the driver
     if (!plist_->isParameter("engine")) {
       Errors::Message msg;
@@ -305,10 +298,7 @@ void EcoSIM::parseParameterList()
     source.set("dependencies", Teuchos::Array<std::string>{surface_energy_source_ecosim_key_, heat_correction_key_});
   }
 
-  // These sources are primary variables owned by this PK (see Setup). PKs
-  // that use them (e.g. overland flow) are set up before this one, so declare
-  // the evaluator type here: parseParameterList() runs for every PK before
-  // any Setup().
+  // These sources are primary variables owned by this PK (see Setup).
   for (const auto& key : { surface_energy_source_ecosim_key_, surface_water_source_ecosim_key_,
                            subsurface_energy_source_ecosim_key_, subsurface_water_source_ecosim_key_,
                            heat_slope_key_, heat_reference_temperature_key_,
@@ -380,9 +370,7 @@ void EcoSIM::Setup() {
     }
   }
 
-  //Setting records for variables ONLY used by the EcoSIM PK, this includes, weather forcings,
-  // ecosim surface and subsurface forces, and surface variables from EcoSIM that are saved
-  // over to ATS (evaporation fluxes, snow related variables)
+  //Setting records for variables ONLY used by the EcoSIM PK
   if (!S_->HasRecord(snow_depth_key_,tag_next_)) {
         S_->Require<CompositeVector, CompositeVectorSpace>(snow_depth_key_, tag_next_, snow_depth_key_)
           .SetMesh(mesh_surf_)
@@ -448,9 +436,7 @@ void EcoSIM::Setup() {
   }
 
   // Sources EcoSIM returns to ATS. This PK owns them as primary evaluators and
-  // marks them changed after every write, so evaluators that use them (e.g.
-  // overland flow's molar water source) recompute. Inputs must not declare
-  // evaluators for these keys.
+  // marks them changed after every write.
   requireEvaluatorPrimary(surface_energy_source_ecosim_key_, tag_next_, *S_, name_)
     .SetMesh(mesh_surf_)
     ->SetGhosted(false)
@@ -643,15 +629,11 @@ void EcoSIM::Initialize() {
   S_->GetW<double>(heat_last_advance_time_key_, tag_next_, name_) = 0.0;
   S_->GetRecordW(heat_last_advance_time_key_, tag_next_, name_).set_initialized();
 
-  // Zero slope keeps the cold-start heat source explicit until the first
-  // EcoSIM refresh supplies the reference flux, temperature, and derivative.
-
   //S_->GetW<CompositeVector>(snow_temperature_key_, Tags::DEFAULT, snow_temperature_key_).PutScalar(0.0);
   //S_->GetRecordW(snow_temperature_key_, Tags::DEFAULT, snow_temperature_key_).set_initialized();
 
   // EcoSIM internal state: carried state is filled from EcoSIM's
-  // initialization below and overwritten by the checkpoint on restart;
-  // outputs stay zero until the first advance.
+  // initialization.
   for (const auto& key : internal_state_keys_) {
     S_->GetW<CompositeVector>(key, tag_next_, key).PutScalar(0.0);
     S_->GetRecordW(key, tag_next_, key).set_initialized();
@@ -683,9 +665,7 @@ void EcoSIM::Initialize() {
   S_->GetEvaluator(slope_key_, Tags::DEFAULT).Update(*S_, name_);
 
   // Initialize EcoSIM on this rank. Every MPI rank holds its own copy of EcoSIM (Fortran module state, no MPI inside
-  // it) and its own columns, so the ranks run concurrently; nothing here may assume that only one rank is in the
-  // section. Anything inside that is collective (an evaluator update that reduces over the ranks, for example) must
-  // be reached by every rank, the same number of times.
+  // it) and its own columns, so the ranks run concurrently.
   int p_rank;
   MPI_Comm_rank(MPI_COMM_WORLD, &p_rank);
   num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
@@ -699,10 +679,7 @@ void EcoSIM::Initialize() {
   }
 }
 
-// Step size. EcoSIM itself asks for dt_ (the "initial time step", 3600 s) and nothing else sets it; the flow PKs make
-// the step smaller. With the exact hourly clock the step is also cut at the next hour boundary, so that the sums of
-// adaptive steps land on it (the coordinator takes the minimum over the PKs; the rounding of t + (boundary - t) is
-// absorbed by the clock tolerance in AdvanceSingleProcess).
+// Step size. EcoSIM itself asks for dt_. With the exact hourly clock the step is also cut at the next hour boundary.
 double EcoSIM::get_dt() {
   if (!exact_hourly_clock_ || S_ == Teuchos::null) return dt_;
   const double t = S_->get_time(tag_current_);
@@ -711,10 +688,6 @@ double EcoSIM::get_dt() {
 }
 
 void EcoSIM::CommitStep(double t_old, double t_new, const Tag& tag) {
-
-  // I don't know that we will have much to do here. In SimpleBGC they just copy
-  // Data to the pfts, which we won't be doing. In Alquimia they just save the time
-  // As below.
 
   // Do not accumulate trial/Newton corrections or count duplicate commits.
   if (pending_heat_valid_ && t_new == pending_heat_time_ && t_new > t_old) {
@@ -769,7 +742,6 @@ bool EcoSIM::AdvanceStep(double t_old, double t_new, bool reinit) {
 
 
   // Ensure dependencies are filled
-  // Transport removal
 
   if(microbe_bool) {
   S_->GetEvaluator(mole_fraction_key_, Tags::DEFAULT).Update(*S_, name_);
@@ -1164,8 +1136,7 @@ void EcoSIM::VolDepthDz_(AmanziMesh::Entity_ID column,
     f_above = f_below;
 
     // depth from the surface to the BOTTOM of the cell, which is what EcoSIM takes as the layer depth
-    // (CumDepz2LayBottom_vr); the centroid depth would put every layer bottom half a layer too high and
-    // make EcoSIM's layer thicknesses and mid depths wrong
+    // (CumDepz2LayBottom_vr).
     depth_to_bottom += (*dz)[i];
     (*depth)[i] = depth_to_bottom;
   }
@@ -1358,10 +1329,7 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
 
   num_columns_local = mesh_surf_->getNumEntities(AmanziMesh::Entity_kind::CELL, AmanziMesh::Parallel_kind::OWNED);
 
-  // Validate the prescribed vegetation before it is copied: a PFT with leaf or stem area needs a
-  // vegetation type (type 0 marks an empty slot), types are whole numbers >= 0, and areas are
-  // finite and >= 0. The result is shared across ranks before any rank throws, so that no rank is
-  // left waiting in a collective call.
+  // Validate the prescribed vegetation before it is copied.
   {
     int bad = 0;
     std::ostringstream detail;
@@ -1405,8 +1373,7 @@ void EcoSIM::CopyToEcoSIM_process(int proc_rank,
       FieldToColumn_(column,*ice_density_vec,col_i_dens.ptr());
     }
     {
-      // EcoSIM takes the mean of the horizontal and vertical conductivity; the permeability
-      // is a scalar, or a diagonal/full tensor with xx horizontal and the last entry vertical
+      // EcoSIM takes the mean of the horizontal and vertical conductivity.
       auto cells_of_col = mesh_->columns.getCells(column);
       for (std::size_t i = 0; i != cells_of_col.size(); ++i) {
         const int c = cells_of_col[i];
@@ -1565,7 +1532,6 @@ void EcoSIM::CopyFromEcoSIM_process(const int column,
                                     const Tag& water_tag)
 {
 
-  //Transport removal
   int mole_fraction_num = 1;
   if (microbe_bool) {
   Epetra_MultiVector& mole_fraction= *(S_->GetPtrW<CompositeVector>(mole_fraction_key_, Tags::DEFAULT, "subsurface transport")->ViewComponent("cell",false));
@@ -1749,9 +1715,7 @@ int EcoSIM::InitializeSingleProcess(int proc)
   eco_engine_->CheckContainerSizes();
 
   *vo_->os() << "EcoSIM site and calendar:\n" << site_log_;
-  CopyConfigToEcoSIM_(eco_config_);
-  // The porosity and rock density are secondary fields and still zero here unless they are updated; the
-  // start-up of EcoSIM makes the soil mass of the layers from them (and seeds SOC, litter and microbes with it).
+  CopyConfigToEcoSIM_(eco_config_);.
   S_->GetEvaluator(porosity_key_, Tags::DEFAULT).Update(*S_, name_);
   S_->GetEvaluator(rock_density_key_, Tags::DEFAULT).Update(*S_, name_);
   CopyToEcoSIM_process(proc, eco_env_, eco_feedback_, Tags::DEFAULT);
@@ -1771,9 +1735,6 @@ int EcoSIM::InitializeSingleProcess(int proc)
 
 int EcoSIM::AdvanceSingleProcess(double dt, int proc)
 {
-  //Function to run EcoSIMs advance function, ecosim is run as an hourly model
-  // Every hour the data is taken from ATS state copied to ecosim
-  // The model is run and passed back to ATS.
 
   int num_iterations = 1;
   int num_columns = 1;
@@ -1786,7 +1747,6 @@ int EcoSIM::AdvanceSingleProcess(double dt, int proc)
     S_->GetW<double>(heat_last_advance_time_key_, tag_next_, name_);
   // Exact hourly clock: the hours elapsed are an integer, and so is the number of EcoSIM runs made (the state holds
   // last_ecosim_time = hours done x 3600 exactly; a checkpoint with a drifted value is rounded to its nearest hour).
-  // The clock labels then come from the integer too: no hour is labelled twice or skipped.
   long hours_now = 0, hours_done = 0;
   bool run_due = false;
   if (exact_hourly_clock_) {
