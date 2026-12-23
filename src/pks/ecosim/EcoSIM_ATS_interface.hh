@@ -485,6 +485,9 @@ class EcoSIM : public PK_Physical_Default {
   double wind_speed_ref_height_;
   double soil_surface_roughness_;
   double soil_sand_, soil_silt_, mean_annual_soil_T_;  // soil properties EcoSIM needs and ATS does not carry
+  // surface litter layer of EcoSIM (layer 0): mode, initial carbon, background litterfall and decay rates
+  int litter_mode_ = 0;
+  double litter_carbon_ = 0.0, litter_background_rate_ = 0.2, litter_decay_rate_ = 0.5;
 
  private:
   EcoConfig eco_config_ = {};

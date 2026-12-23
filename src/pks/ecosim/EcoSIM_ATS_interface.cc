@@ -198,6 +198,37 @@ EcoSIM::EcoSIM(Teuchos::ParameterList& pk_tree,
     soil_silt_ = plist_->get<double>("silt content [g kg^-1]", 400.0);
     // the shift of the microbial temperature response follows from it (EcoSIM: TempOffset = f(mean annual soil temperature))
     mean_annual_soil_T_ = plist_->get<double>("mean annual soil temperature [K]", -1.0);
+    // Surface litter layer of EcoSIM (its layer 0). EcoSIM owns the litter water: the water the litter holds does not
+    // reach the ATS surface until it exceeds the litter's holding capacity, and drains from there into the ATS surface water.
+    //   0: no litter layer (default);   1: static litter of the given carbon (hydrology and energy, no decomposition);
+    //   2: litterfall from the prescribed LAI and SAI, litter decays by a first-order rate;
+    //   3: litterfall as in 2, litter decomposed by the microbial model.
+    litter_mode_ = plist_->get<int>("litter mode", 0);
+    litter_carbon_ = plist_->get<double>("initial litter carbon [g C m^-2]", 0.0);
+    litter_background_rate_ = plist_->get<double>("background litterfall rate [yr^-1]", 0.2);
+    litter_decay_rate_ = plist_->get<double>("litter decay rate [yr^-1]", 0.5);
+    if (litter_mode_ < 0 || litter_mode_ > 3) {
+      Errors::Message msg;
+      msg << "EcoSIM: \"litter mode\" must be 0 (none), 1 (static), 2 (litterfall, first-order decay) or 3 (litterfall, microbes); got "
+          << litter_mode_;
+      Exceptions::amanzi_throw(msg);
+    }
+    if (litter_carbon_ < 0.0 || litter_background_rate_ < 0.0 || litter_decay_rate_ < 0.0) {
+      Errors::Message msg;
+      msg << "EcoSIM: the litter carbon and the litterfall and decay rates must be >= 0";
+      Exceptions::amanzi_throw(msg);
+    }
+    if (litter_mode_ >= 2 && !pheno_bool) {
+      Errors::Message msg;
+      msg << "EcoSIM: \"litter mode\" >= 2 takes the litterfall from the prescribed phenology; set \"prescribe phenology\" to true";
+      Exceptions::amanzi_throw(msg);
+    }
+    if (litter_mode_ == 3 && !microbe_bool) {
+      Errors::Message msg;
+      msg << "EcoSIM: \"litter mode\" = 3 decomposes the litter with the microbial model; set \"microbe model\" to true";
+      Exceptions::amanzi_throw(msg);
+    }
+    if (litter_mode_ == 0) litter_carbon_ = 0.0;
     if (soil_sand_ < 0 || soil_silt_ < 0 || soil_sand_ + soil_silt_ > 1000.0) {
       Errors::Message msg;
       msg << "EcoSIM: sand and silt (g kg^-1) must be >= 0 and sum to at most 1000";
@@ -1355,6 +1386,10 @@ void EcoSIM::CopyConfigToEcoSIM_(EcoConfig& config)
   config.sand_content = soil_sand_;
   config.silt_content = soil_silt_;
   config.mean_annual_soil_temperature = mean_annual_soil_T_;
+  config.litter_mode = litter_mode_;
+  config.litter_carbon = litter_carbon_;
+  config.litter_background_rate = litter_background_rate_;
+  config.litter_decay_rate = litter_decay_rate_;
   config.pft_file = engine_inputfile.data();
 }
 

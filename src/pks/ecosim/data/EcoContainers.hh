@@ -122,6 +122,10 @@ extern "C" {
     double sand_content;              /* sand of the mineral soil [g kg^-1] */
     double silt_content;              /* silt of the mineral soil [g kg^-1]; clay is the rest of 1000 */
     double mean_annual_soil_temperature; /* [K]; <= 0: the initial temperature of the top soil layer */
+    double litter_carbon;             /* initial surface litter carbon [g C m^-2]; 0: no litter layer */
+    double litter_background_rate;    /* background foliar litterfall, fraction of the leaf carbon [yr^-1] */
+    double litter_decay_rate;         /* first-order litter decay at 15 C without the microbial model [yr^-1] */
+    int litter_mode;                  /* 0 no litter layer, 1 static litter, 2 litterfall with first-order decay, 3 litterfall with microbes */
     char* pft_file;         /* PFT parameter file, owned by the PK */
   } EcoConfig;
 
